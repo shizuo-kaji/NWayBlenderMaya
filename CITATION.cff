@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: "If you use this software in academic work, please cite the paper below."
+type: software
+title: "NWayBlenderMaya"
+version: "0.3.0"
+authors:
+  - family-names: Kaji
+    given-names: Shizuo
+    orcid: "https://orcid.org/0000-0002-7856-6536"
+license: MIT
+repository-code: "https://github.com/shizuo-kaji/NWayBlenderMaya"
+preferred-citation:
+  type: book
+  title: "Tetrisation of Triangular Meshes and Its Application in Shape Blending"
+  authors:
+    - family-names: Kaji
+      given-names: Shizuo
+      orcid: "https://orcid.org/0000-0002-7856-6536"
+  collection-title: "Mathematical Progress in Expressive Image Synthesis III"
+  publisher:
+    name: "Springer"
+  start: 7
+  end: 19
+  year: 2016
+  doi: "10.1007/978-981-10-1076-7_2"
