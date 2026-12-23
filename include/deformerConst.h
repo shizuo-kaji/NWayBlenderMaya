@@ -74,6 +74,7 @@
 #define CM_CORR_CLOSEST 2
 #define CM_CORR_UV 3
 #define CM_CORR_EXACT 4
+#define CM_CORR_AUTO_TOPOLOGY 5
 
 // NWayBlender pre-alignment mode
 #define PA_NONE 0

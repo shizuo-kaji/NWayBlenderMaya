@@ -1539,27 +1539,34 @@ inline void buildBindingFromAlignedX(const std::vector<Vector3d>& X,
         snappedX[i] = surfPt;
     }
 
-    // Fold-safe check: reject snap to surfacePt if it flips any incident base triangle
-    for (int i = 0; i < n; i++) {
-        bool safe = true;
-        if (!forceExactSnap) {
-            for (int f : incTris[i]) {
+    // Simultaneous monotone iterative fold-safe check:
+    // keep unsnapping vertices of any flipped triangle until no triangle flips.
+    std::vector<unsigned char> keep(n, 0);
+    if (!forceExactSnap) {
+        bool changed = true;
+        while (changed) {
+            changed = false;
+            const size_t nBaseTris = baseTris.size() / 3;
+            for (size_t f = 0; f < nBaseTris; f++) {
                 const Vector3d& preN = preTriNormals[f];
                 if (preN.squaredNorm() < 0.25) continue;
                 const int i0 = baseTris[3 * f];
                 const int i1 = baseTris[3 * f + 1];
                 const int i2 = baseTris[3 * f + 2];
-                const Vector3d p0 = (i0 == i) ? snappedX[i] : X[i0];
-                const Vector3d p1 = (i1 == i) ? snappedX[i] : X[i1];
-                const Vector3d p2 = (i2 == i) ? snappedX[i] : X[i2];
+                const Vector3d& p0 = keep[i0] ? X[i0] : snappedX[i0];
+                const Vector3d& p1 = keep[i1] ? X[i1] : snappedX[i1];
+                const Vector3d& p2 = keep[i2] ? X[i2] : snappedX[i2];
                 const Vector3d postN = triangleNormal(p0, p1, p2);
                 if (postN.squaredNorm() > 0.25 && postN.dot(preN) <= 0.05) {
-                    safe = false;
-                    break;
+                    if (!keep[i0]) { keep[i0] = 1; changed = true; }
+                    if (!keep[i1]) { keep[i1] = 1; changed = true; }
+                    if (!keep[i2]) { keep[i2] = 1; changed = true; }
                 }
             }
         }
-        if (!safe) {
+    }
+    for (int i = 0; i < n; i++) {
+        if (keep[i]) {
             const int f = bindingOut.triIdx[i];
             const Vector3d& a = tgtAligned[tgtTris[3 * f]];
             const Vector3d& b = tgtAligned[tgtTris[3 * f + 1]];
@@ -1609,11 +1616,55 @@ inline bool computeCorrespondence(const CorrespondenceParams& params,
     std::vector<Landmark> landmarks;
     parseLandmarks(landmarkRaw, basePts.size(), tgtPts.size(), tgtTris.size() / 3, landmarks);
 
-    // 1. Resolve effective mode
+    // 1. Resolve effective mode (with undirected edge-set topology check)
     int effectiveMode = params.mode;
-    if (effectiveMode == CM_CORR_AUTO) {
+    std::string topoWarning;
+    if (effectiveMode == CM_CORR_AUTO || effectiveMode == CM_CORR_AUTO_TOPOLOGY) {
         if (basePts.size() == tgtPts.size() && landmarks.empty()) {
-            effectiveMode = CM_CORR_EXACT;
+            double edgeOverlap = 1.0;
+            if (!baseTris.empty() && !tgtTris.empty()) {
+                auto collectEdges = [](const std::vector<int>& tris) {
+                    std::vector<uint64_t> edges;
+                    edges.reserve(tris.size());
+                    const size_t nf = tris.size() / 3;
+                    for (size_t f = 0; f < nf; f++) {
+                        for (int k = 0; k < 3; k++) {
+                            int u = tris[3 * f + k];
+                            int v = tris[3 * f + ((k + 1) % 3)];
+                            if (u > v) std::swap(u, v);
+                            if (u >= 0 && v >= 0) {
+                                edges.push_back((static_cast<uint64_t>(u) << 32) | static_cast<uint64_t>(v));
+                            }
+                        }
+                    }
+                    std::sort(edges.begin(), edges.end());
+                    edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+                    return edges;
+                };
+                const std::vector<uint64_t> eBase = collectEdges(baseTris);
+                const std::vector<uint64_t> eTgt = collectEdges(tgtTris);
+                const size_t denom = std::max(eBase.size(), eTgt.size());
+                if (denom > 0) {
+                    size_t inter = 0, ia = 0, ib = 0;
+                    while (ia < eBase.size() && ib < eTgt.size()) {
+                        if (eBase[ia] == eTgt[ib]) { ++inter; ++ia; ++ib; }
+                        else if (eBase[ia] < eTgt[ib]) { ++ia; }
+                        else { ++ib; }
+                    }
+                    edgeOverlap = static_cast<double>(inter) / static_cast<double>(denom);
+                }
+            }
+            if (edgeOverlap < 0.5) {
+                if (effectiveMode == CM_CORR_AUTO_TOPOLOGY) {
+                    effectiveMode = CM_CORR_NRICP;
+                    topoWarning = "nwayBlender: equal vertex counts with different topology detected; switched to nonRigidICP.";
+                } else {
+                    effectiveMode = CM_CORR_EXACT;
+                    topoWarning = "nwayBlender: blend mesh has the same vertex count but low edge overlap with base topology. Consider correspondenceMode='autoTopology' or 'nonRigidICP'.";
+                }
+            } else {
+                effectiveMode = CM_CORR_EXACT;
+            }
         } else {
             effectiveMode = CM_CORR_NRICP;
         }
@@ -1633,8 +1684,10 @@ inline bool computeCorrespondence(const CorrespondenceParams& params,
         bindingOut.usedMode = CM_CORR_EXACT;
         bindingOut.numBasePts = static_cast<int>(basePts.size());
         registeredOut = tgtPts;
+        if (warningOut && !topoWarning.empty()) *warningOut = topoWarning;
         return true;
     }
+    if (warningOut && !topoWarning.empty()) *warningOut = topoWarning;
 
     if (baseTris.empty() || tgtTris.empty()) {
         if (warningOut) *warningOut = "nwayBlender: base or blend mesh has no triangles.";

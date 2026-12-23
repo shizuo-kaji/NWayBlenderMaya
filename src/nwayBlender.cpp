@@ -52,6 +52,7 @@ MObject nwayDeformerNode::aLandmarkData;
 MObject nwayDeformerNode::aLiveSurfaceTracking;
 MObject nwayDeformerNode::aRebindCorrespondence;
 MObject nwayDeformerNode::aRegisteredPoints;
+MObject nwayDeformerNode::aAnchorMode;
 
 namespace {
 uint64_t hashPoints(const MPointArray& arr) {
@@ -367,6 +368,7 @@ MStatus nwayDeformerNode::deform(MDataBlock& data, MItGeometry& itGeo, const MMa
     bool rebindReq = (rebindVal != gs.lastRebindVal);
     gs.lastRebindVal = rebindVal;
 
+    short anchorMode = data.inputValue(aAnchorMode).asShort();
     std::vector<double> vWeights(numPts, static_cast<double>(env));
     for (int i = 0; !itGeo.isDone(); itGeo.next()) {
         vWeights[i++] = static_cast<double>(env) * static_cast<double>(weightValue(data, mIndex, itGeo.index()));
@@ -459,6 +461,8 @@ MStatus nwayDeformerNode::deform(MDataBlock& data, MItGeometry& itGeo, const MMa
         if (anchors.empty() && numPts > 0) {
             anchors.push_back(0);
         }
+        gs.anchors = anchors;
+        gs.anchorTargets.clear();
         mesh.constraintWeight.resize(anchors.size());
         mesh.constraintVal.resize(static_cast<Eigen::Index>(anchors.size()), 3);
         for (size_t k = 0; k < anchors.size(); k++) {
@@ -481,6 +485,7 @@ MStatus nwayDeformerNode::deform(MDataBlock& data, MItGeometry& itGeo, const MMa
         cachedTargetVertCounts.clear();
         cachedTargetTriCounts.clear();
         cachedBindings.clear();
+        gs.anchorTargets.clear();
         return MS::kSuccess;
     }
 
@@ -532,6 +537,7 @@ MStatus nwayDeformerNode::deform(MDataBlock& data, MItGeometry& itGeo, const MMa
         logGL.resize(numMesh);
         quat.resize(numMesh);
         L.resize(numMesh);
+        gs.anchorTargets.resize(numMesh);
     }
 
     MArrayDataHandle hLandmarkData = data.inputArrayValue(aLandmarkData);
@@ -617,6 +623,13 @@ MStatus nwayDeformerNode::deform(MDataBlock& data, MItGeometry& itGeo, const MMa
 
         cachedMeshHashes[j] = h;
         writeRegisteredPointsAttr(data, aRegisteredPoints, logicalIdx, bpts);
+        if (j < static_cast<int>(gs.anchorTargets.size())) {
+            gs.anchorTargets[j].resize(gs.anchors.size());
+            for (size_t ak = 0; ak < gs.anchors.size(); ak++) {
+                const int av = gs.anchors[ak];
+                gs.anchorTargets[j][ak] = (av >= 0 && av < numPts) ? bpts[av] : Vector3d::Zero();
+            }
+        }
 
         makeTetMatrix(tetMode, bpts, mesh.tetList, faceList, edgeList, vertexList, Q, dummy_weight);
         logR[j].resize(mesh.numTet);
@@ -755,6 +768,24 @@ MStatus nwayDeformerNode::deform(MDataBlock& data, MItGeometry& itGeo, const MMa
         }
     }
 
+    // Update disconnected-shell anchors before solving (anchorMode 0 = base rest, 1 = follow targets)
+    if (!gs.anchors.empty()) {
+        mesh.constraintVal.resize(static_cast<Eigen::Index>(gs.anchors.size()), 3);
+        for (size_t ak = 0; ak < gs.anchors.size(); ak++) {
+            const int av = gs.anchors[ak];
+            const Vector3d basePos = (av >= 0 && av < static_cast<int>(baseRestPts.size())) ? baseRestPts[av] : Vector3d::Zero();
+            Vector3d targetPos = basePos;
+            if (anchorMode == 1) {
+                for (int j = 0; j < numMesh; j++) {
+                    if (j < static_cast<int>(gs.anchorTargets.size()) && ak < gs.anchorTargets[j].size()) {
+                        targetPos += weight[j] * (gs.anchorTargets[j][ak] - basePos);
+                    }
+                }
+            }
+            mesh.constraintVal.row(static_cast<Eigen::Index>(ak)) = targetPos.transpose();
+        }
+    }
+
     std::vector<double> tetEnergy(mesh.numTet, 0.0);
     for (int k = 0; k < numIter; k++) {
         for (int i = 0; i < mesh.numTet; i++) {
@@ -821,7 +852,7 @@ MStatus nwayDeformerNode::initialize() {
     addAttribute(aWeight);
     attributeAffects(aWeight, outputGeom);
 
-    aRotationConsistency = nAttr.create("rotationConsistency", "rc", MFnNumericData::kBoolean, false);
+    aRotationConsistency = nAttr.create("rotationConsistency", "rc", MFnNumericData::kBoolean, true);
     nAttr.setStorable(true);
     addAttribute(aRotationConsistency);
     attributeAffects(aRotationConsistency, outputGeom);
@@ -836,7 +867,7 @@ MStatus nwayDeformerNode::initialize() {
     addAttribute(aVisualiseEnergy);
     attributeAffects(aVisualiseEnergy, outputGeom);
 
-    aAreaWeighted = nAttr.create("areaWeighted", "aw", MFnNumericData::kBoolean, false);
+    aAreaWeighted = nAttr.create("areaWeighted", "aw", MFnNumericData::kBoolean, true);
     nAttr.setStorable(true);
     addAttribute(aAreaWeighted);
     attributeAffects(aAreaWeighted, outputGeom);
@@ -868,7 +899,7 @@ MStatus nwayDeformerNode::initialize() {
     attributeAffects(aTetMode, outputGeom);
     attributeAffects(aTetMode, aARAP);
 
-    aIteration = nAttr.create("iteration", "it", MFnNumericData::kShort, 1);
+    aIteration = nAttr.create("iteration", "it", MFnNumericData::kShort, 3);
     nAttr.setMin(1);
     nAttr.setStorable(true);
     addAttribute(aIteration);
@@ -896,6 +927,7 @@ MStatus nwayDeformerNode::initialize() {
     eAttr.addField("closestPoint", CM_CORR_CLOSEST);
     eAttr.addField("uvSpace", CM_CORR_UV);
     eAttr.addField("exactIndex", CM_CORR_EXACT);
+    eAttr.addField("autoTopology", CM_CORR_AUTO_TOPOLOGY);
     eAttr.setStorable(true);
     addAttribute(aCorrespondenceMode);
     attributeAffects(aCorrespondenceMode, outputGeom);
@@ -973,7 +1005,13 @@ MStatus nwayDeformerNode::initialize() {
 
     attributeAffects(aBlendMesh, aRegisteredPoints);
 
-    MGlobal::executeCommand("makePaintable -attrType multiFloat -sm deformer nwayBlender weights;");
+    aAnchorMode = eAttr.create("anchorMode", "ancm", 1);
+    eAttr.addField("rest", 0);
+    eAttr.addField("followTargets", 1);
+    eAttr.setStorable(true);
+    addAttribute(aAnchorMode);
+    attributeAffects(aAnchorMode, outputGeom);
+
     return MS::kSuccess;
 }
 
@@ -988,6 +1026,7 @@ MStatus initializePlugin(MObject obj) {
                                  nwayDeformerNode::creator, nwayDeformerNode::initialize,
                                  MPxNode::kDeformerNode);
     CHECK_MSTATUS_AND_RETURN_IT(status);
+    MGlobal::executeCommand("makePaintable -attrType multiFloat -sm deformer nwayBlender weights;");
     return status;
 }
 

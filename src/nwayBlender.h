@@ -67,6 +67,7 @@ public:
     static MObject aLiveSurfaceTracking;
     static MObject aRebindCorrespondence;
     static MObject aRegisteredPoints;
+    static MObject aAnchorMode;
 
 private:
     uint64_t arapGen;
@@ -85,6 +86,8 @@ private:
         std::vector<int> cachedTargetTriCounts;
         std::vector<NWayCorrespondence::BarycentricBinding> cachedBindings;
         std::vector<Vector3d> baseRestPts;
+        std::vector<int> anchors;
+        std::vector<std::vector<Vector3d>> anchorTargets;
         std::vector<int> baseTriList;
         std::vector<std::vector<Eigen::Vector2d>> baseUVs;
         std::vector<std::vector<int>> adjacencyList;
